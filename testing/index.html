@@ -18,6 +18,13 @@
   <pre id="log"></pre>
 
   <section>
+    <h2>Extension policy</h2>
+    <p>What the extension currently has from "Policy for extensions" (refreshes every 30 s).</p>
+    <button id="policyBtn">Read extension policy now</button>
+    <pre id="policyOut">Waiting for extension...</pre>
+  </section>
+
+  <section>
     <h2>Org unit lookup (Apps Script)</h2>
     <p>The lookup needs only the Apps Script URL and the device's directory ID (no secret). Set DEFAULT_SCRIPT_URL in this file, or type the URL below.</p>
     <label for="scriptUrl">Apps Script Web App URL</label>
@@ -60,6 +67,8 @@
 
     const scriptUrlInput = document.getElementById('scriptUrl');
     const lookupBtn = document.getElementById('lookupBtn');
+    const policyOut = document.getElementById('policyOut');
+    const policyBtn = document.getElementById('policyBtn');
 
     // Pre-fill from whatever was typed in manually last time, as a fallback.
     // The URL is not secret; default to the deployed Apps Script web app.
@@ -79,21 +88,36 @@
           print('ERROR: ' + err.message);
         });
 
-      // Step 3: managed config (org unit lookup URL/secret)
+      // Step 3: read the extension's policy (Admin console > Kiosks > app >
+      // Extensions > Policy for extensions) via getConfig, now and every 30 s.
+      let lastPolicyJson = null;
+      function readExtensionPolicy(reason) {
+        return sendToExtension({ type: 'getConfig' })
+          .then((response) => {
+            const stamp = JSON.stringify(response && response.managedAll);
+            const changed = stamp !== lastPolicyJson;
+            lastPolicyJson = stamp;
+            policyOut.textContent =
+              'Last read: ' + new Date().toLocaleTimeString() + ' (' + reason + ')\n' +
+              'Extension version: ' + (response && response.version) + '\n' +
+              'Changed since last read: ' + changed + '\n\n' +
+              'Extension policy (managedAll):\n' +
+              JSON.stringify(response && response.managedAll, null, 2) + '\n\n' +
+              'Full getConfig response:\n' + JSON.stringify(response, null, 2);
+            if (response && response.orgUnitLookupUrl) {
+              scriptUrlInput.value = response.orgUnitLookupUrl;
+              localStorage.setItem('orgUnitScriptUrl', response.orgUnitLookupUrl);
+            }
+          })
+          .catch((err) => {
+            policyOut.textContent = 'getConfig ERROR: ' + err.message;
+          });
+      }
       print('---');
-      print('Calling extension ' + EXTENSION_ID + ' (getConfig)...');
-      sendToExtension({ type: 'getConfig' })
-        .then((response) => {
-          print('Managed config response:');
-          print(JSON.stringify(response, null, 2));
-          if (response && response.orgUnitLookupUrl) {
-            scriptUrlInput.value = response.orgUnitLookupUrl;
-            localStorage.setItem('orgUnitScriptUrl', response.orgUnitLookupUrl);
-          }
-        })
-        .catch((err) => {
-          print('getConfig ERROR: ' + err.message);
-        });
+      print('Reading extension policy (getConfig) - see "Extension policy" section below.');
+      readExtensionPolicy('startup');
+      setInterval(() => readExtensionPolicy('poll'), 30000);
+      policyBtn.addEventListener('click', () => readExtensionPolicy('button'));
     } else {
       print('chrome.runtime.sendMessage NOT available');
       print('This means the extension is NOT installed on this device.');
