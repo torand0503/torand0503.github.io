@@ -19,11 +19,9 @@
 
   <section>
     <h2>Org unit lookup (Apps Script)</h2>
-    <p>URL/secret come from the extension's managed storage (Admin Console &gt; Kiosks &gt; app &gt; Extensions &gt; this extension &gt; Policy for extensions), read via getConfig. Chosen over the web app's own Managed configuration because this one is reachable through the Chrome Policy API for automation. Fields are editable manually as a fallback.</p>
+    <p>The lookup needs only the Apps Script URL and the device's directory ID (no secret). Set DEFAULT_SCRIPT_URL in this file, or type the URL below.</p>
     <label for="scriptUrl">Apps Script Web App URL</label>
     <input id="scriptUrl" type="text" placeholder="https://script.google.com/macros/s/.../exec">
-    <label for="scriptKey">Shared secret</label>
-    <input id="scriptKey" type="text" placeholder="SHARED_SECRET value">
     <button id="lookupBtn">Look up org unit</button>
   </section>
 
@@ -61,12 +59,12 @@
     print('---');
 
     const scriptUrlInput = document.getElementById('scriptUrl');
-    const scriptKeyInput = document.getElementById('scriptKey');
     const lookupBtn = document.getElementById('lookupBtn');
 
     // Pre-fill from whatever was typed in manually last time, as a fallback.
-    scriptUrlInput.value = localStorage.getItem('orgUnitScriptUrl') || '';
-    scriptKeyInput.value = localStorage.getItem('orgUnitScriptKey') || '';
+    // The URL is not secret; default to the deployed Apps Script web app.
+    const DEFAULT_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxM9MajGK1Yhw7BrZByjqhlF0W8GJdIsJURCgBQklSOVB_riXggo8t4yGRqdphpjcut/exec';
+    scriptUrlInput.value = localStorage.getItem('orgUnitScriptUrl') || (DEFAULT_SCRIPT_URL.startsWith('http') ? DEFAULT_SCRIPT_URL : '');
 
     if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
       // Step 2: device info
@@ -91,10 +89,6 @@
           if (response && response.orgUnitLookupUrl) {
             scriptUrlInput.value = response.orgUnitLookupUrl;
             localStorage.setItem('orgUnitScriptUrl', response.orgUnitLookupUrl);
-          }
-          if (response && response.orgUnitLookupSecret) {
-            scriptKeyInput.value = response.orgUnitLookupSecret;
-            localStorage.setItem('orgUnitScriptKey', response.orgUnitLookupSecret);
           }
         })
         .catch((err) => {
@@ -126,9 +120,7 @@
     // Step 5: Org unit lookup via Apps Script, using directoryDeviceId from Step 2
     lookupBtn.addEventListener('click', async () => {
       const url = scriptUrlInput.value.trim();
-      const key = scriptKeyInput.value.trim();
       localStorage.setItem('orgUnitScriptUrl', url);
-      localStorage.setItem('orgUnitScriptKey', key);
 
       print('---');
 
@@ -141,7 +133,7 @@
         return;
       }
 
-      const target = url + '?deviceId=' + encodeURIComponent(lastDeviceInfo.directoryDeviceId) + '&key=' + encodeURIComponent(key);
+      const target = url + '?deviceId=' + encodeURIComponent(lastDeviceInfo.directoryDeviceId);
       print('Looking up org unit for directoryDeviceId ' + lastDeviceInfo.directoryDeviceId + '...');
 
       try {
