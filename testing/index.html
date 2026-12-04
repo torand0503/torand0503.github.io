@@ -18,6 +18,12 @@
   <pre id="log"></pre>
 
   <section>
+    <h2>Applied config (from Admin console extension policy)</h2>
+    <p>Fetched via the Apps Script every 5 minutes; only re-applied when the hash changes.</p>
+    <pre id="configOut">Waiting for device info...</pre>
+  </section>
+
+  <section>
     <h2>Extension policy</h2>
     <p>What the extension currently has from "Policy for extensions" (refreshes every 30 s).</p>
     <button id="policyBtn">Read extension policy now</button>
@@ -83,6 +89,7 @@
           print('SUCCESS! Response:');
           print(JSON.stringify(response, null, 2));
           lastDeviceInfo = response;
+          pollConfig('startup');
         })
         .catch((err) => {
           print('ERROR: ' + err.message);
@@ -118,6 +125,56 @@
       readExtensionPolicy('startup');
       setInterval(() => readExtensionPolicy('poll'), 30000);
       policyBtn.addEventListener('click', () => readExtensionPolicy('button'));
+
+      // Step 3b: reload the page when the extension policy changes.
+      // The extension pushes "configChanged" over a port. The port drops when
+      // Chrome stops the extension's service worker, so on every reconnect we
+      // also compare getConfig with what the page started with.
+      if (sessionStorage.getItem('reloadReason')) {
+        print('Page was reloaded: ' + sessionStorage.getItem('reloadReason'));
+        sessionStorage.removeItem('reloadReason');
+      }
+
+      let startConfigJson = null;
+      sendToExtension({ type: 'getConfig' })
+        .then((response) => {
+          startConfigJson = JSON.stringify(response && response.managedAll);
+          listenForConfigChanges();
+        })
+        .catch((err) => print('Config listener ERROR: ' + err.message));
+
+      function reloadWithReason(reason) {
+        sessionStorage.setItem('reloadReason', reason + ' at ' + new Date().toLocaleTimeString());
+        location.reload();
+      }
+
+      async function reloadIfConfigChanged() {
+        try {
+          const response = await sendToExtension({ type: 'getConfig' });
+          if (JSON.stringify(response && response.managedAll) !== startConfigJson) {
+            reloadWithReason('config changed (found on reconnect)');
+          }
+        } catch (err) {
+          print('Config re-check ERROR: ' + err.message);
+        }
+      }
+
+      function listenForConfigChanges() {
+        const port = chrome.runtime.connect(EXTENSION_ID);
+        port.onMessage.addListener((msg) => {
+          if (msg && msg.type === 'configChanged') {
+            reloadWithReason('extension reported configChanged');
+          }
+        });
+        port.onDisconnect.addListener(() => {
+          // Reading lastError keeps Chrome from logging it as unchecked.
+          void chrome.runtime.lastError;
+          setTimeout(async () => {
+            await reloadIfConfigChanged();
+            listenForConfigChanges();
+          }, 2000);
+        });
+      }
     } else {
       print('chrome.runtime.sendMessage NOT available');
       print('This means the extension is NOT installed on this device.');
@@ -157,7 +214,7 @@
         return;
       }
 
-      const target = url + '?deviceId=' + encodeURIComponent(lastDeviceInfo.directoryDeviceId);
+      const target = url + '?deviceId=' + encodeURIComponent(lastDeviceInfo.directoryDeviceId) + '&app=' + encodeURIComponent(APP_ID);
       print('Looking up org unit for directoryDeviceId ' + lastDeviceInfo.directoryDeviceId + '...');
 
       try {
@@ -169,6 +226,52 @@
         print('Org unit lookup ERROR: ' + err.message);
       }
     });
+    // Step 6: poll the Apps Script for the extension policy and apply it
+    // only when the hash changed.
+    const APP_ID = 'web:' + location.origin + location.pathname.replace(/index\.html$/, '');
+    const configOut = document.getElementById('configOut');
+    let appliedHash = localStorage.getItem('appliedConfigHash');
+
+    function applyConfig(policy) {
+      // Replace with real rendering in the signage app.
+      configOut.textContent =
+        'Applied: ' + new Date().toLocaleTimeString() + '\n' +
+        'Hash: ' + policy.hash + '\n' +
+        'Inherited from: ' + policy.inheritedFrom + '\n\n' +
+        JSON.stringify(policy.config, null, 2);
+    }
+
+    // Show the cached copy right away (e.g. offline at boot).
+    const cachedConfig = localStorage.getItem('appliedConfig');
+    if (cachedConfig) {
+      try { applyConfig(JSON.parse(cachedConfig)); configOut.textContent = '(cached)\n' + configOut.textContent; } catch (e) {}
+    }
+
+    async function pollConfig(reason) {
+      const url = scriptUrlInput.value.trim();
+      if (!url || !lastDeviceInfo || !lastDeviceInfo.directoryDeviceId) return;
+      try {
+        const res = await fetch(url + '?deviceId=' + encodeURIComponent(lastDeviceInfo.directoryDeviceId) + '&app=' + encodeURIComponent(APP_ID));
+        const data = await res.json();
+        const policy = data.extensionPolicy;
+        if (!policy || policy.error || !policy.hash) {
+          print('Config poll (' + reason + '): no usable policy: ' + JSON.stringify(policy));
+          return;
+        }
+        if (policy.hash === appliedHash) {
+          print('Config poll (' + reason + '): unchanged (' + policy.hash.slice(0, 8) + ')');
+          return;
+        }
+        appliedHash = policy.hash;
+        localStorage.setItem('appliedConfigHash', policy.hash);
+        localStorage.setItem('appliedConfig', JSON.stringify(policy));
+        applyConfig(policy);
+        print('Config poll (' + reason + '): CHANGED, applied ' + policy.hash.slice(0, 8));
+      } catch (err) {
+        print('Config poll (' + reason + ') ERROR: ' + err.message);
+      }
+    }
+    setInterval(() => pollConfig('poll'), 5 * 60 * 1000);
   </script>
 </body>
 </html>
